@@ -1,0 +1,14 @@
+name: url-date-slash-restore
+version: 0.1.0
+description: "Fix broken links in the final reply: when the model rewrites a URL copied from a tool result (e.g. date slashes turned into hyphens, /2026/11/17/ -> /2026-11-17/, so the link 404s), restore the exact source URL. Replaces only on a unique match; logs every change to plugin-data/url-date-slash-restore/repairs.jsonl."
+author: Harry Zhang
+license: MIT
+homepage: https://github.com/Harry-2546/hermes-url-date-slash-restore
+requires_hermes: ">=0.23.0"
+kind: standalone
+provides_hooks:
+  - post_tool_call
+  - transform_llm_output
+capabilities:
+  - tools.override
+tags: [urls, links, dates, slashes, hooks, hallucination]
