@@ -15,7 +15,17 @@ from typing import Dict, List, Set, Tuple
 # Backslash matters because tool results often arrive as JSON strings,
 # where the URL is immediately followed by \n or \" escapes; without this
 # the escape tail would be swallowed into the URL.
-URL_RE = re.compile(r"https?://[^\s<>\"'`)\]}，。；、！？）】」』\\]+")
+# CJK ideographs, fullwidth forms, curly quotes, ellipsis and em dash also end
+# a URL: Chinese/Japanese replies often glue text straight onto a link with no
+# space, and swallowing it made the URL miss its source. Trade-off: an IRI with
+# raw ideographs in its path is cut at the first one (source and reply are cut
+# by the same rule, so this cannot cause a wrong repair); percent-encoded URLs
+# are unaffected.
+_CJK_STOP = (
+    "\u2018\u2019\u201c\u201d\u2014\u2026"
+    "\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef"
+)
+URL_RE = re.compile(r"https?://[^\s<>\"'`)\]}\\" + _CJK_STOP + "]+")
 _TRAIL = ".,;:!?"
 _SEP = re.compile(r"[/-]")
 

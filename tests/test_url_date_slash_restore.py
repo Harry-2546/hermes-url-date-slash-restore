@@ -77,6 +77,24 @@ def test_cjk_brackets():
     assert got == f"({SRC})"
 
 
+def test_cjk_text_glued_after_url():
+    for after in ("中文说明", "：后文", "，后文", "（注）", "…", "——", "」"):
+        got, events = _fix(SRC, f"链接{BROKEN}{after}")
+        assert got == f"链接{SRC}{after}", after
+        assert events and events[0]["kind"] == "repaired"
+
+
+def test_curly_quotes_around_url():
+    got, _ = _fix(SRC, f"“{BROKEN}”")
+    assert got == f"“{SRC}”"
+
+
+def test_percent_encoded_cjk_path_kept_whole():
+    from url_date_slash_restore.matcher import extract
+    url = "https://example.com/wiki/%E5%8C%97%E4%BA%AC"
+    assert extract(f"see {url} ok") == [url]
+
+
 def test_exact_match_untouched():
     got, events = _fix(SRC, f"verbatim {SRC}")
     assert got == f"verbatim {SRC}"
