@@ -157,6 +157,70 @@ def test_non_url_text_untouched():
     assert re.sub(r"https?://\S+", "U", got) == re.sub(r"https?://\S+", "U", text)
 
 
+# ---------- only date separators are restored ----------
+
+def _not_date(src: str, reply: str):
+    got, events = _fix(src, reply)
+    assert got == reply
+    assert [e["kind"] for e in events] == ["not_date"]
+    assert events[0]["candidate"] == src
+
+
+def test_repo_owner_collision_not_touched():
+    # Two different repos of two different owners: foo/bar-baz vs foo-bar/baz.
+    gh = "https://github.com/"
+    _not_date(gh + S.join(["foo", "bar-baz"]), gh + S.join(["foo-bar", "baz"]))
+
+
+def test_package_path_without_date_not_touched():
+    npm = "https://www.npmjs.com/package/"
+    _not_date(npm + H.join(["react", "dom"]), npm + S.join(["react", "dom"]))
+
+
+def test_slug_without_date_not_touched():
+    docs = "https://docs.example.com/v2/"
+    _not_date(docs + H.join(["getting", "started"]), docs + S.join(["getting", "started"]))
+
+
+def test_digits_that_are_not_a_date_not_touched():
+    # v2/3-4 has digits on both sides of the separator but is no date.
+    _not_date(HOST + "/v" + S.join(["2", "3-4"]), HOST + "/v" + H.join(["2", "3-4"]))
+    _not_date(HOST + "/a?x=" + H.join(["1", "2"]), HOST + "/a?x=" + S.join(["1", "2"]))
+
+
+def test_host_change_not_touched():
+    # "-" inside the host name: swapping it moves the host boundary.
+    src = "https://" + H.join(["my", "site.com"]) + S.join(["", "2026", "11", "17", "post"])
+    reply = "https://" + S.join(["my", "site.com"]) + S.join(["", "2026", "11", "17", "post"])
+    _not_date(src, reply)
+
+
+def test_hyphen_date_source_restored_from_slashes():
+    # Reverse direction: the source uses hyphens, the model wrote slashes.
+    src = HOST + "/" + H.join(["2026", "11", "17"]) + "/post"
+    reply = HOST + "/" + S.join(["2026", "11", "17"]) + "/post"
+    got, events = _fix(src, reply)
+    assert got == src
+    assert events[0]["kind"] == "repaired"
+
+
+def test_year_last_and_partial_dates_restored():
+    for seg in (["17", "11", "2026"], ["2026", "11"], ["2026", "1", "7"]):
+        src = HOST + "/news/" + S.join(seg) + "/item"
+        got, _ = _fix(src, HOST + "/news/" + H.join(seg) + "/item")
+        assert got == src, seg
+
+
+def test_not_date_is_logged():
+    uf = _load_plugin()
+    gh = "https://github.com/"
+    src, reply = gh + S.join(["foo", "bar-baz"]), gh + S.join(["foo-bar", "baz"])
+    uf._on_post_tool_call(result=src, session_id="s5")
+    assert uf._on_transform_llm_output(response_text=reply, session_id="s5") is None
+    logged = [json.loads(l) for l in uf._LOG.read_text(encoding="utf-8").splitlines()]
+    assert any(e["kind"] == "not_date" and e["url"] == reply for e in logged)
+
+
 # ---------- hooks end to end (no Hermes runtime) ----------
 
 def test_unknown_session_not_touched():

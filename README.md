@@ -24,13 +24,19 @@ Two hooks, both documented Hermes surfaces:
 - `transform_llm_output` runs just before the final reply is delivered. If a
   URL in the reply is not one of the indexed sources but matches exactly one
   of them once you treat `/` and `-` as the same character, it is swapped back
-  to the source text.
+  to the source text, as long as the host is the same and at least one of the
+  swapped separators is inside a date (`2026/11/17`, `2026-11`,
+  `17/11/2026`).
 
 The exact-one-match condition is the point. A URL that matches no source, or
-more than one, stays exactly as the model wrote it. The plugin only ever
-copies real source text back; it never edits a URL toward a spelling it thinks
-is more likely. Non-URL text and prose dates are untouched. Every replace or
-ambiguity is appended as one JSON line to
+more than one, stays exactly as the model wrote it. The date condition keeps
+it to the bug this plugin is for: without a date, two spellings that differ
+only in `/` and `-` can be two real URLs (`github.com/foo/bar-baz` and
+`github.com/foo-bar/baz` are repos of two different owners), so the reply is
+left alone. The plugin only ever copies real source text back; it never edits
+a URL toward a spelling it thinks is more likely. Non-URL text and prose dates
+are untouched. Every replace, ambiguity (`ambiguous`) or skipped non-date
+match (`not_date`) is appended as one JSON line to
 `plugin-data/url-date-slash-restore/repairs.jsonl` so you can see what changed.
 
 ## Limits
