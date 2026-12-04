@@ -86,7 +86,7 @@ left alone on purpose.
 python tests/test_url_date_slash_restore.py   # or: pytest tests/
 ```
 
-18 cases, no Hermes runtime needed.
+29 cases, no Hermes runtime needed.
 
 ## License
 
