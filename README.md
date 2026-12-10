@@ -16,6 +16,20 @@ may do the same), so no pipeline-level check can catch it. Only date-shaped
 segments are affected: ordinary multi-segment paths, version numbers and URLs
 that natively use hyphenated dates came through intact in the same tests.
 
+Seen with:
+
+- **qwen3.8-flash-next** on vLLM (measured, 40 runs per case: 20 direct, 20 via
+  the restore proxy, the proxy runs counted from its logged repairs): the hyphen
+  form in 2 of 40 "repeat this URL" runs and in 4 of 40 agent turns that had to
+  pass a search-result URL into a fetch tool.
+- **Qwen4-35B-A3B** on Strata (GGUF UD-IQ4_XS) and SGLang (NVFP4), at temperatures
+  1.0, 0.5 and 0, as
+  [reported on r/LocalLLM](https://www.reddit.com/r/LocalLLM/comments/1yh2o74/qwen435ba3b_silently_turns_20261209_into_20261209/).
+
+Not specific to Hermes: the same rules are available as an OpenAI-compatible
+proxy for any agent, in
+[url-date-slash-restore](https://github.com/Harry-2546/url-date-slash-restore).
+
 ## How it works
 
 Four hooks, all documented Hermes surfaces:
