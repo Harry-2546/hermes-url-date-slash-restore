@@ -1,6 +1,7 @@
 # url-date-slash-restore
 
-Repairs links that the model breaks while copying them into its reply.
+Repairs links that the model breaks while copying them into its reply or
+into a tool call.
 
 ## Why
 
@@ -17,16 +18,38 @@ that natively use hyphenated dates came through intact in the same tests.
 
 ## How it works
 
-Two hooks, both documented Hermes surfaces:
+Four hooks, all documented Hermes surfaces:
 
-- `post_tool_call` collects every URL from this session's tool results into an
-  in-memory index. Tool results are not modified.
-- `transform_llm_output` runs just before the final reply is delivered. If a
-  URL in the reply is not one of the indexed sources but matches exactly one
-  of them once you treat `/` and `-` as the same character, it is swapped back
+- `pre_llm_call` runs once per turn and indexes the URLs in the user's message
+  and in the user and tool messages of the conversation history, so tool
+  results from before a process restart still count. Assistant messages are
+  never indexed: they are where the broken spellings come from.
+- `post_tool_call` adds the URLs of each tool result as it arrives. Tool
+  results are not modified.
+- `pre_tool_call` repairs URLs inside a tool call's arguments before the tool
+  runs (a `web_fetch` URL, a `curl` inside a shell command, nested JSON), and
+  hands only the changed top-level keys back to Hermes as a `modify`
+  directive.
+- `transform_llm_output` repairs the final reply just before it is delivered.
+
+In both repair points the rule is the same: if a URL is not itself a trusted
+source (see provenance below) but matches exactly one candidate source once
+you treat `/` and `-` as the same character, it is swapped back
   to the source text, as long as the host is the same and at least one of the
   swapped separators is inside a date (`2026/11/17`, `2026-11`,
   `17/11/2026`).
+
+Sources have a provenance. Tool results are trusted (so are system
+messages, when Hermes includes one in the history): the model did not write
+them and the user did not type them. Text the user typed is a source too, but
+an untrusted one, because a pasted link may itself be the broken spelling.
+A URL the user pasted does not stop the repair to a tool's spelling of the
+same link. But whenever a user's spelling is involved, either as the only
+candidate or as the URL the model wrote, a change is made only in the
+direction models break links (a `-` back to a `/`), never the reverse. So a
+broken paste never breaks a good URL, and a good link the user typed is
+never turned into a tool's hyphenated spelling. A skipped reverse change is
+logged as `wrong_direction`.
 
 The exact-one-match condition is the point. A URL that matches no source, or
 more than one, stays exactly as the model wrote it. The date condition keeps
@@ -41,10 +64,11 @@ match (`not_date`) is appended as one JSON line to
 
 ## Limits
 
-Final replies only. Tool call arguments, mid-turn text, and thinking streams
-are not rewritten. The index lives in memory, so tool results from before a
-process restart are not covered. Only the first 2,000,000 characters of each
-tool result are indexed.
+Final replies and tool call arguments only. Mid-turn text and thinking
+streams are not rewritten. Only the first 2,000,000 characters of each message
+or tool result are indexed. Argument repair needs a Hermes whose
+`pre_tool_call` accepts `{"action": "modify"}`; an older one ignores the
+directive and the arguments run as the model wrote them.
 
 ## Install
 
@@ -53,9 +77,9 @@ hermes plugins install url-date-slash-restore
 hermes plugins enable url-date-slash-restore
 ```
 
-Enabling asks for the `tools.override` capability once (the output transform
-needs it). If you deny it, the plugin loads, does nothing, and logs a warning
-that says how to fix that. To turn it off without uninstalling, set
+No host capabilities are needed: all four hooks are ordinary plugin hooks.
+(0.1.x declared `tools.override`; current Hermes does not gate these hooks on
+it, so 0.2.0 no longer asks for it.) To turn it off without uninstalling, set
 `URL_DATE_SLASH_RESTORE_DISABLE=1`.
 
 ## Checking it works
@@ -67,13 +91,15 @@ archives, blog posts) and to repeat the link. Then look at the audit log:
 cat ~/.hermes/plugin-data/url-date-slash-restore/repairs.jsonl
 ```
 
-`repaired` events are corrections it applied; `ambiguous` events are URLs it
+Each line has `where`: `final_reply` or `tool_args` (with the `tool`
+name). `repaired` events are corrections it applied; `ambiguous` events are URLs it
 left alone on purpose.
 
 ## What it touches
 
-- In-process, through the two hooks only. Nothing in Hermes core is patched.
-- Reads tool result text in memory for URL extraction. The index is capped at
+- In-process, through the four hooks only. Nothing in Hermes core is patched.
+- Reads user and tool message text and tool arguments in memory for URL
+  extraction and repair; changes tool arguments only as described above. The index is capped at
   200 sessions and 20k URLs per session and is cleared on restart.
 - Writes the local audit file described above (timestamps, session ids, URLs
   before and after). No telemetry, no network calls, no credentials.
@@ -86,7 +112,7 @@ left alone on purpose.
 python tests/test_url_date_slash_restore.py   # or: pytest tests/
 ```
 
-29 cases, no Hermes runtime needed.
+51 cases, no Hermes runtime needed.
 
 ## License
 

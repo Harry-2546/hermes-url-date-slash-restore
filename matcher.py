@@ -6,11 +6,22 @@ same character, is replaced back to that source URL, provided the host is
 the same and at least one swapped separator is inside a date. Multiple
 matches (ambiguous), zero matches, or no date involved: leave the reply
 untouched.
+
+Provenance: sources are either trusted (tool results, system prompts: text
+the model did not write and the user did not type) or untrusted (text the
+user typed, which may itself be the broken spelling). Trusted spellings win.
+Whenever a user's spelling is involved, either as the only candidate or as
+the URL being written (the model copied the user exactly), a change is made
+only in the direction models are known to break URLs: a "-" in the output
+back to a "/". So a pasted broken link never breaks a good URL, and a good
+link the user typed is never "repaired" into a tool's hyphenated spelling,
+while a user's broken paste still does not shield the model's broken URL
+from a trusted slash spelling.
 """
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 # A URL ends at whitespace, quotes, angle brackets, closing brackets,
 # CJK punctuation, or a backslash.
@@ -48,22 +59,37 @@ def extract(text: str) -> List[str]:
 
 
 class SourceIndex:
-    """Source URLs seen in one session's tool results."""
+    """Source URLs seen in one session, with whether each came from a trusted source."""
 
     def __init__(self, max_urls: int = 20000):
         self.exact: Set[str] = set()
+        self.trusted: Set[str] = set()
         self.by_key: Dict[str, Set[str]] = {}
         self.max_urls = max_urls
 
-    def add_text(self, text: str) -> int:
+    def add_urls(self, urls: List[str], trusted: bool = True) -> int:
+        """Add already-extracted URLs; returns how many were new.
+
+        A URL seen first from the user and later from a tool is upgraded to
+        trusted (that does not count as new).
+        """
         n = 0
-        for u in extract(text):
-            if u in self.exact or len(self.exact) >= self.max_urls:
+        for u in urls:
+            if u in self.exact:
+                if trusted:
+                    self.trusted.add(u)
+                continue
+            if len(self.exact) >= self.max_urls:
                 continue
             self.exact.add(u)
+            if trusted:
+                self.trusted.add(u)
             self.by_key.setdefault(key(u), set()).add(u)
             n += 1
         return n
+
+    def add_text(self, text: str, trusted: bool = True) -> int:
+        return self.add_urls(extract(text), trusted)
 
 
 # A date inside a URL: year-first (2026/11/17, 2026-11, 2026/1/7) or
@@ -95,11 +121,19 @@ def date_slip(reply_url: str, source_url: str) -> bool:
     return any(start <= i < end for i in changed for start, end in spans)
 
 
+def restores_slashes(reply_url: str, source_url: str) -> bool:
+    """True when every differing character is a reply "-" where the source has "/"."""
+    return len(reply_url) == len(source_url) and all(
+        a == b or (a == "-" and b == "/") for a, b in zip(reply_url, source_url))
+
+
 def repair(text: str, index: SourceIndex) -> Tuple[str, List[dict]]:
     """Return (repaired text, events).
 
     Event kinds: repaired; ambiguous (several sources match); not_date (one
-    source matches but no date separator changed, so the URL is left alone).
+    source matches but no date separator changed, so the URL is left alone);
+    wrong_direction (a user's spelling is involved and the change would turn
+    slashes into hyphens, the reverse of the known model slip).
     """
     events: List[dict] = []
     if not text or not index.exact:
@@ -109,19 +143,71 @@ def repair(text: str, index: SourceIndex) -> Tuple[str, List[dict]]:
         raw = m.group(0)
         u = _strip(raw)
         tail = raw[len(u):]
-        if u in index.exact:
+        if u in index.trusted:
             return raw
         cands = index.by_key.get(key(u))
         if not cands:
             return raw
-        if len(cands) > 1:
-            events.append({"kind": "ambiguous", "url": u, "candidates": sorted(cands)})
+        pool = cands & index.trusted
+        user_only = not pool
+        typed = u in cands  # not trusted (checked above), so the user typed exactly this
+        if user_only:
+            if typed:
+                return raw
+            pool = cands
+        if len(pool) > 1:
+            events.append({"kind": "ambiguous", "url": u, "candidates": sorted(pool)})
             return raw
-        (src,) = cands
+        (src,) = pool
         if not date_slip(u, src):
             events.append({"kind": "not_date", "url": u, "candidate": src})
             return raw
-        events.append({"kind": "repaired", "from": u, "to": src})
+        # A user's spelling (as candidate, or as the URL being written) is only ever
+        # overridden in the direction models break links: "-" back to "/".
+        if (user_only or typed) and not restores_slashes(u, src):
+            events.append({"kind": "wrong_direction", "url": u, "candidate": src})
+            return raw
+        events.append({"kind": "repaired", "from": u, "to": src,
+                       "source": "user" if user_only else "trusted"})
         return src + tail
 
     return URL_RE.sub(sub, text), events
+
+
+def repair_value(value: Any, index: SourceIndex, _depth: int = 0) -> Tuple[Any, List[dict]]:
+    """Repair every string inside a JSON-shaped value (tool-call arguments).
+
+    Dicts and lists are walked recursively (keys are left alone); other
+    types pass through. Returns (value, events). The input is never mutated:
+    a container is copied only when something inside it changed, so an
+    unchanged value comes back as the very same object.
+    """
+    if isinstance(value, str):
+        if "http" not in value:
+            return value, []
+        fixed, events = repair(value, index)
+        return (value if fixed == value else fixed), events
+    if _depth >= 32:
+        return value, []
+    events: List[dict] = []
+    if isinstance(value, dict):
+        out: Dict[Any, Any] = {}
+        changed = False
+        for k, v in value.items():
+            nv, ev = repair_value(v, index, _depth + 1)
+            events.extend(ev)
+            changed = changed or nv is not v
+            out[k] = nv
+        return (out if changed else value), events
+    if isinstance(value, (list, tuple)):
+        items = []
+        changed = False
+        for v in value:
+            nv, ev = repair_value(v, index, _depth + 1)
+            events.extend(ev)
+            changed = changed or nv is not v
+            items.append(nv)
+        if not changed:
+            return value, events
+        return (type(value)(items) if isinstance(value, tuple) else items), events
+    return value, []
