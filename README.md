@@ -76,6 +76,24 @@ are untouched. Every replace, ambiguity (`ambiguous`) or skipped non-date
 match (`not_date`) is appended as one JSON line to
 `plugin-data/url-date-slash-restore/repairs.jsonl` so you can see what changed.
 
+## Streaming
+
+By default the reply streams as the model writes it, so a broken link can show
+up while the reply is still being typed. When the turn ends, the plugin repairs
+the final text and Hermes puts the repaired version in place: on chat platforms
+it edits the streamed message, and the API server sends the repaired text after
+the stream.
+
+If you would rather never show the broken link, set
+`URL_DATE_SLASH_RESTORE_HOLD_STREAM=1` before starting Hermes. The plugin then
+registers its final-reply hook with `hold_stream=True`, and Hermes stops
+streaming replies in that profile, URL or not: the user sees each reply only
+once it is finished and repaired, and the short messages the model writes
+between tool calls are not shown. If a reply-rewriting plugin times out or
+fails in that mode, Hermes sends a "reply withheld" notice instead of the
+reply. `URL_DATE_SLASH_RESTORE_DISABLE=1` also turns the hold off. A Hermes too
+old to know `hold_stream` logs a warning and keeps streaming.
+
 ## Limits
 
 Final replies and tool call arguments only. Mid-turn text and thinking
@@ -126,7 +144,7 @@ left alone on purpose.
 python tests/test_url_date_slash_restore.py   # or: pytest tests/
 ```
 
-51 cases, no Hermes runtime needed.
+56 cases, no Hermes runtime needed.
 
 ## License
 

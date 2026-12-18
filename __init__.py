@@ -25,6 +25,12 @@ never indexed: they are where the broken spellings come from.
 
 Not handled: mid-turn text and thinking streams.
 
+Streaming: by default the reply streams as the model writes it and the repaired
+final replaces it afterwards (Hermes edits the streamed message where the
+platform allows). Set URL_DATE_SLASH_RESTORE_HOLD_STREAM=1 before Hermes starts
+to register transform_llm_output with hold_stream=True instead: the profile's
+replies then stop streaming and the user only sees the repaired final.
+
 Disable: set URL_DATE_SLASH_RESTORE_DISABLE=1, or `hermes plugins disable url-date-slash-restore`.
 """
 from __future__ import annotations
@@ -203,8 +209,23 @@ def _on_transform_llm_output(response_text: str = "", session_id: str = "", **_:
         return None
 
 
+def _hold_stream_wanted() -> bool:
+    return os.environ.get("URL_DATE_SLASH_RESTORE_HOLD_STREAM", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def register(ctx) -> None:
     ctx.register_hook("pre_llm_call", _on_pre_llm_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
+    # A disabled plugin must not hold the profile's stream: the hold is read from the registration.
+    if _hold_stream_wanted() and not _disabled():
+        try:
+            ctx.register_hook("transform_llm_output", _on_transform_llm_output, hold_stream=True)
+            return
+        except TypeError as exc:
+            if "hold_stream" not in str(exc):
+                raise
+            # Hermes before hold_stream: register normally, the reply keeps streaming.
+            logger.warning("url-date-slash-restore: this Hermes has no hold_stream; "
+                           "URL_DATE_SLASH_RESTORE_HOLD_STREAM is ignored")
     ctx.register_hook("transform_llm_output", _on_transform_llm_output)

@@ -489,6 +489,92 @@ def test_register_registers_all_hooks():
     assert sorted(names) == ["post_tool_call", "pre_llm_call", "pre_tool_call", "transform_llm_output"]
 
 
+def _register_with(env_value, ctx):
+    uf = _load_plugin()
+    old = os.environ.pop("URL_DATE_SLASH_RESTORE_HOLD_STREAM", None)
+    try:
+        if env_value is not None:
+            os.environ["URL_DATE_SLASH_RESTORE_HOLD_STREAM"] = env_value
+        uf.register(ctx)
+    finally:
+        os.environ.pop("URL_DATE_SLASH_RESTORE_HOLD_STREAM", None)
+        if old is not None:
+            os.environ["URL_DATE_SLASH_RESTORE_HOLD_STREAM"] = old
+
+
+class _NewCtx:
+    """Hermes with hold_stream support; records the keyword per hook."""
+    def __init__(self):
+        self.calls = []
+
+    def register_hook(self, name, cb, *, hold_stream=False):
+        self.calls.append((name, hold_stream))
+
+
+class _OldCtx:
+    """Hermes before hold_stream: the keyword is a TypeError."""
+    def __init__(self):
+        self.calls = []
+
+    def register_hook(self, name, cb):
+        self.calls.append(name)
+
+
+def test_hold_stream_off_by_default():
+    for value in (None, "", "0", "no"):
+        ctx = _NewCtx()
+        _register_with(value, ctx)
+        assert ("transform_llm_output", False) in ctx.calls, value
+        assert all(not held for _, held in ctx.calls), value
+
+
+def test_hold_stream_opt_in():
+    for value in ("1", "true", "YES", " on "):
+        ctx = _NewCtx()
+        _register_with(value, ctx)
+        assert ("transform_llm_output", True) in ctx.calls, value
+        assert [n for n, _ in ctx.calls].count("transform_llm_output") == 1, value
+        assert all(not held for n, held in ctx.calls if n != "transform_llm_output"), value
+
+
+def test_hold_stream_not_held_when_disabled():
+    old = os.environ.get("URL_DATE_SLASH_RESTORE_DISABLE")
+    os.environ["URL_DATE_SLASH_RESTORE_DISABLE"] = "1"
+    try:
+        ctx = _NewCtx()
+        _register_with("1", ctx)
+    finally:
+        if old is None:
+            os.environ.pop("URL_DATE_SLASH_RESTORE_DISABLE", None)
+        else:
+            os.environ["URL_DATE_SLASH_RESTORE_DISABLE"] = old
+    assert ("transform_llm_output", False) in ctx.calls
+    assert all(not held for _, held in ctx.calls)
+
+
+def test_hold_stream_unrelated_type_error_propagates():
+    class BrokenCtx(_NewCtx):
+        def register_hook(self, name, cb, *, hold_stream=False):
+            if hold_stream:
+                raise TypeError("callback must be callable")
+            super().register_hook(name, cb, hold_stream=hold_stream)
+
+    ctx = BrokenCtx()
+    try:
+        _register_with("1", ctx)
+    except TypeError as exc:
+        assert "callable" in str(exc)
+    else:
+        raise AssertionError("unrelated TypeError was swallowed")
+    assert [n for n, _ in ctx.calls].count("transform_llm_output") == 0
+
+
+def test_hold_stream_falls_back_on_old_hermes():
+    ctx = _OldCtx()
+    _register_with("1", ctx)
+    assert sorted(ctx.calls) == ["post_tool_call", "pre_llm_call", "pre_tool_call", "transform_llm_output"]
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
